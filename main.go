@@ -22,12 +22,17 @@ import (
 	"github.com/larry8lo/tabula/internal/store"
 )
 
-var validStatuses = []string{"in_progress", "complete", "canceled"}
+var validStatuses = []string{
+	store.StatusInProgress,
+	store.StatusComplete,
+	store.StatusCanceled,
+}
 
 var errNameRequired = errors.New("name is required")
 var errDueTimeRequired = errors.New("due_time is required")
 var errDueTimeInvalidFormat = errors.New("invalid due_time format")
 var errPresetRequired = errors.New("preset is required")
+var errInvalidPreset = errors.New("invalid preset")
 
 //go:embed static templates
 var content embed.FS
@@ -83,6 +88,11 @@ type updateTaskRequest struct {
 	Status  store.Optional[string]  `json:"status"`
 }
 
+type bulkUpdateTaskRequest struct {
+	Ids    []int64 `json:"ids"`
+	Action string  `json:"action"`
+}
+
 func validateName(name string) (string, error) {
 	s := strings.TrimSpace(name)
 	if s == "" {
@@ -130,7 +140,7 @@ func convertPresetToDueTime(preset string, now time.Time) (string, error) {
 		nextSunday := now.AddDate(0, 0, daysToSunday)
 		dueDate = time.Date(nextSunday.Year(), nextSunday.Month(), nextSunday.Day(), 23, 59, 59, 0, now.Location())
 	default:
-		return s, fmt.Errorf("invalid preset: %s", preset)
+		return s, errInvalidPreset
 	}
 	return dueDate.Format(store.TimeFormat), nil
 }
@@ -156,6 +166,8 @@ func (a *api) routes() http.Handler {
 	mux.HandleFunc("POST /api/tasks", a.createTask)
 	mux.HandleFunc("POST /api/tasks/quick", a.createQuickTask)
 	mux.HandleFunc("PATCH /api/tasks/{id}", a.updateTask)
+	mux.HandleFunc("DELETE /api/tasks/{id}", a.deleteTask)
+	mux.HandleFunc("POST /api/tasks/bulk", a.bulkUpdate)
 	return mux
 }
 
@@ -307,6 +319,60 @@ func (a *api) updateTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, task)
+}
+
+func (a *api) deleteTask(w http.ResponseWriter, r *http.Request) {
+	// parse the task ID from the URL path
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "task not found")
+		return
+	}
+	err = a.store.DeleteTask(r.Context(), id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		a.logger.Error("failed to delete task", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *api) bulkUpdate(w http.ResponseWriter, r *http.Request) {
+
+	// decode body
+	var req bulkUpdateTaskRequest
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		a.logger.Error("failed to decode request body", "error", err)
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	if !slices.Contains([]string{"delete", "complete", "cancel"}, req.Action) {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+
+	if len(req.Ids) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+
+	var err error
+	switch req.Action {
+	case "delete":
+		err = a.store.BulkDeleteTask(r.Context(), req.Ids)
+	case "complete":
+		err = a.store.BulkUpdateTaskStatus(r.Context(), req.Ids, store.StatusComplete)
+	case "cancel":
+		err = a.store.BulkUpdateTaskStatus(r.Context(), req.Ids, store.StatusCanceled)
+	}
+	if err != nil {
+		a.logger.Error("failed to bulk update tasks", "error", err)
+		writeError(w, http.StatusInternalServerError, "internal server error")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

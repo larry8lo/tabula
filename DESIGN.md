@@ -2,10 +2,10 @@
 
 > Rewrite of the Tabula task/reminder app (currently Python + Flask) in Go, as a project for learning HTTP servers and concurrency.
 
-**Status:** Stage 3 in progress
+**Status:** Stage 3 complete; stage 2 column migrations and stage 4 next
 **Owner:** Lawrence Lo
 **Branch:** `go-rewrite`
-**Last updated:** 2026-11-20
+**Last updated:** 2026-11-21
 
 ---
 
@@ -52,7 +52,7 @@ All endpoints are under `127.0.0.1:5050`. Request and response bodies are JSON. 
 | `POST /api/tasks/quick` | `name` (required), `preset` (required), `notes` | `201`, the created task | `400` `invalid request body`; `400` `name is required`; `400` `preset is required`; `400` `invalid preset: <preset>` |
 | `PATCH /api/tasks/{id}` | Any of `name`, `due_time`, `status`, `notes` | `200`, the updated task | `400` `invalid request body`; `400` `name is required`; `400` `due_time is required`; `400` `invalid due_time format`; `400` `invalid status`; `400` `no updates provided`; `404` `task not found` |
 | `DELETE /api/tasks/{id}` | — | `204`, even if the task doesn't exist | — |
-| `POST /api/tasks/bulk` | `ids` (non-empty list of integers), `action` (`delete`, `complete`, or `cancel`) | `204` | `400` `invalid request` |
+| `POST /api/tasks/bulk` | `ids` (non-empty list of integers), `action` (`delete`, `complete`, or `cancel`) | `204` | `400` `invalid request body` (invalid JSON, or an id that isn't an integer); `400` `invalid request` (unknown action, or empty `ids`) |
 
 Details:
 - **New tasks** start with `status` `in_progress` and `notified` `0`; `created_at` is the current local time to the second.
@@ -194,8 +194,8 @@ These are documented so the port can decide, case by case, whether to preserve o
 |---|---|---|
 | Q1 | **Mixed time formats.** UTC (`...Z`) and local times are stored side by side, but tasks are sorted, and compared with `now`, as **strings**. Across the two formats, string order isn't time order, so sorting and the "upcoming instance" check can be wrong. | Preserve at first. Later: normalize on write, with a one-time migration. |
 | Q2 | **`notified` is an integer** in JSON. | Preserve (part of the API). |
-| Q3 | **`DELETE` returns `204` for ids that don't exist.** | Preserve. |
-| Q4 | **Bulk with non-integer ids** raises a server error (`500`). | Fix: return `400` `invalid request`. |
+| Q3 | **`DELETE` returns `204` for ids that don't exist.** | **Preserved.** The frontend only clears its selection and reloads the list after a successful delete, so a `404` would leave a task deleted elsewhere stuck on screen. |
+| Q4 | **Bulk with non-integer ids** raises a server error (`500`). | **Fixed:** decoding `ids` as `[]int64` rejects them with `400` `invalid request body`. |
 | Q5 | **Deleting a rule leaves `recurring_task_id` pointing at it.** The UI then gets `404` when it opens that rule. | Preserve; revisit later. |
 | Q6 | **Duplicate recurring instances under concurrency.** Generation checks for an existing task, then inserts, without a transaction or unique constraint. `POST /api/recurring` and the worker can run it at the same time, and both can insert the same occurrence. | **Fix in stage 5**, after reproducing it with a concurrent test. |
 | Q7 | **Daily times aren't sorted or deduplicated** when saved, unlike weekly and monthly days. | Preserve the stored form; generation already handles duplicates. |
@@ -231,7 +231,7 @@ tabula/
 |---|---|---|---|---|---|
 | 1 | Server skeleton | Serve `/` and `/static/` from embedded files; request logging; graceful shutdown | `net/http`, `http.Handler`, `ServeMux`, `//go:embed`, `log/slog`, `signal.NotifyContext`, `Server.Shutdown`, flags | The Go binary serves the UI (API calls fail for now), logs each request, and exits cleanly on Ctrl-C while a request is in flight | ✔️ |
 | 2 | Data layer | `internal/store`: open and migrate the schema; task and rule CRUD | `database/sql`, connection pools, `Scan`, `NULL` handling, transactions, contexts on queries | Store tests pass against a temporary database, and the store can read an existing `tabula.db` | 🚧 Column migrations for older databases still to do |
-| 3 | Task API | All `/api/tasks` endpoints | JSON encoding and decoding, struct tags, validation, partial updates (absent vs. `null`), `httptest` | Handler tests pass, and the existing web UI works against the Go server for one-time tasks | 🚧 List, create, quick, and update done; delete and bulk remaining |
+| 3 | Task API | All `/api/tasks` endpoints | JSON encoding and decoding, struct tags, validation, partial updates (absent vs. `null`), `httptest` | Handler tests pass, and the existing web UI works against the Go server for one-time tasks | ✔️ |
 | 4 | Schedules and recurring API | `internal/schedule` and the `/api/recurring` endpoints | Modeling a JSON union, `time` arithmetic, weekday conversion (Python's Monday = 0 vs. Go's Sunday = 0), injected clocks | Table-driven schedule tests pass, including month-end and week boundaries; recurring rules work in the UI | 💡 |
 | 5 | Background worker | `internal/worker`: generation and notifications | Goroutines, `time.Ticker`, `select`, `context` cancellation, `sync.WaitGroup`, `exec.CommandContext`, `go test -race` | Q6 is reproduced by a concurrent test and then fixed; the worker stops cleanly on shutdown | 💡 |
 | 6 | Operations | Replace `start.sh`/`stop.sh`; server timeouts; panic recovery | Middleware, `http.Server` timeouts, `http.MaxBytesReader` | The binary runs as the everyday Tabula; the MCP server works against it | 💡 |
@@ -255,4 +255,5 @@ Status key: 💡 not started · 🚧 in progress · ✔️ done
 | 2026-11-15 | Standard library `net/http` routing (no framework); `modernc.org/sqlite` (pure Go) as the database driver. |
 | 2026-11-15 | Go module at the repo root, so `//go:embed` can include the existing `static/` and `templates/`. |
 | 2026-11-20 | Error messages name the specific problem (`name is required`, `task not found`) instead of matching Python's text. Clients display but don't parse them, so compatibility is unaffected; status codes still match Python. |
+| 2026-11-21 | Stage 3 complete: all `/api/tasks` endpoints implemented, and the existing web UI verified against the Go server with a copy of the real database. `DELETE` keeps Python's `204` for missing ids (Q3). Bulk operations are single SQL statements, which SQLite runs atomically, so they need no explicit transaction. |
 | 2026-11-20 | `due_time` is validated on create and update (Q8); preset due times use Python's format, `YYYY-MM-DDTHH:MM` local (`store.TimeFormat`). |

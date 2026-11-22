@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -187,8 +188,8 @@ func TestCreateQuickTaskBadInput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to unmarshal response: %v", err)
 	}
-	if errMsg != "invalid preset: 123x" {
-		t.Errorf("expected error message 'invalid preset: 123x', got '%s'", errMsg)
+	if errMsg != errInvalidPreset.Error() {
+		t.Errorf("expected error message '%s', got '%s'", errInvalidPreset.Error(), errMsg)
 	}
 }
 
@@ -356,96 +357,226 @@ func TestUpdateTask(t *testing.T) {
 
 func TestComputePresetDue(t *testing.T) {
 
-	// 15m within same day
-	dueDate, err := convertPresetToDueTime("15m", time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("failed to compute due date: %v", err)
-	}
-	if dueDate != "2026-11-01T16:30" {
-		t.Errorf("expected due date '2026-11-01T16:30', got %q", dueDate)
-	}
-
-	// 15m crossing day boundary
-	dueDate, err = convertPresetToDueTime("15m", time.Date(2026, time.November, 1, 23, 55, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("failed to compute due date: %v", err)
-	}
-	if dueDate != "2026-11-02T00:10" {
-		t.Errorf("expected due date '2026-11-02T00:10', got %q", dueDate)
-	}
-
-	// 1h
-	dueDate, err = convertPresetToDueTime("1h", time.Date(2026, time.November, 1, 23, 55, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("failed to compute due date: %v", err)
-	}
-	if dueDate != "2026-11-02T00:55" {
-		t.Errorf("expected due date '2026-11-02T00:55', got %q", dueDate)
-	}
-
-	// 4h
-	dueDate, err = convertPresetToDueTime("4h", time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("failed to compute due date: %v", err)
-	}
-	if dueDate != "2026-11-01T20:15" {
-		t.Errorf("expected due date '2026-11-01T20:15', got %q", dueDate)
-	}
-
-	// eod
-	dueDate, err = convertPresetToDueTime("eod", time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("failed to compute due date: %v", err)
-	}
-	if dueDate != "2026-11-01T23:59" {
-		t.Errorf("expected due date '2026-11-01T23:59', got %q", dueDate)
-	}
-
-	// eot
-	dueDate, err = convertPresetToDueTime("eot", time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("failed to compute due date: %v", err)
-	}
-	if dueDate != "2026-11-02T23:59" {
-		t.Errorf("expected due date '2026-11-02T23:59', got %q", dueDate)
-	}
-
-	// eow on sunday on same day
-	dueDate, err = convertPresetToDueTime("eow", time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("failed to compute due date: %v", err)
-	}
-	if dueDate != "2026-11-01T23:59" {
-		t.Errorf("expected due date '2026-11-01T23:59', got %q", dueDate)
-	}
-
-	// eow on monday is next sunday
-	dueDate, err = convertPresetToDueTime("eow", time.Date(2026, time.November, 2, 16, 15, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("failed to compute due date: %v", err)
-	}
-	if dueDate != "2026-11-08T23:59" {
-		t.Errorf("expected due date '2026-11-08T23:59:59Z', got %q", dueDate)
-	}
-
-	// eow on saturday is the next day
-	dueDate, err = convertPresetToDueTime("eow", time.Date(2026, time.November, 7, 16, 15, 0, 0, time.UTC))
-	if err != nil {
-		t.Fatalf("failed to compute due date: %v", err)
-	}
-	if dueDate != "2026-11-08T23:59" {
-		t.Errorf("expected due date '2026-11-08T23:59:59Z', got %q", dueDate)
+	tests := []struct {
+		name        string
+		preset      string
+		now         time.Time
+		wantDueDate string
+		wantErr     error
+	}{
+		{
+			name:        "15m in same day",
+			preset:      "15m",
+			now:         time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC),
+			wantDueDate: "2026-11-01T16:30",
+		},
+		{
+			name:        "15m crossing day boundary",
+			preset:      "15m",
+			now:         time.Date(2026, time.November, 1, 23, 55, 0, 0, time.UTC),
+			wantDueDate: "2026-11-02T00:10",
+		},
+		{
+			name:        "1h",
+			preset:      "1h",
+			now:         time.Date(2026, time.November, 1, 23, 55, 0, 0, time.UTC),
+			wantDueDate: "2026-11-02T00:55",
+		},
+		{
+			name:        "4h",
+			preset:      "4h",
+			now:         time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC),
+			wantDueDate: "2026-11-01T20:15",
+		},
+		{
+			name:        "eod",
+			preset:      "eod",
+			now:         time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC),
+			wantDueDate: "2026-11-01T23:59",
+		},
+		{
+			name:        "eot",
+			preset:      "eot",
+			now:         time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC),
+			wantDueDate: "2026-11-02T23:59",
+		},
+		{
+			name:        "eow from sunday",
+			preset:      "eow",
+			now:         time.Date(2026, time.November, 1, 16, 15, 0, 0, time.UTC),
+			wantDueDate: "2026-11-01T23:59",
+		},
+		{
+			name:        "eow from monday",
+			preset:      "eow",
+			now:         time.Date(2026, time.November, 2, 16, 15, 0, 0, time.UTC),
+			wantDueDate: "2026-11-08T23:59",
+		},
+		{
+			name:        "eow from saturday",
+			preset:      "eow",
+			now:         time.Date(2026, time.November, 7, 16, 15, 0, 0, time.UTC),
+			wantDueDate: "2026-11-08T23:59",
+		},
+		{
+			name:    "invalid preset",
+			preset:  "2d",
+			now:     time.Date(2026, time.November, 1, 23, 55, 0, 0, time.UTC),
+			wantErr: errInvalidPreset,
+		},
+		{
+			name:    "preset required",
+			preset:  "",
+			now:     time.Date(2026, time.November, 1, 23, 55, 0, 0, time.UTC),
+			wantErr: errPresetRequired,
+		},
 	}
 
-	// invalid preset
-	dueDate, err = convertPresetToDueTime("2d", time.Date(2026, time.November, 1, 23, 55, 0, 0, time.UTC))
-	if err == nil {
-		t.Errorf("expected error from invalid preset, got %q", dueDate)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dueDate, err := convertPresetToDueTime(tt.preset, tt.now)
+			if tt.wantErr != nil {
+				if err == nil {
+					t.Errorf("expected error %q, got %q", tt.wantErr, err)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("failed to compute due date: %v", err)
+				}
+				if dueDate != tt.wantDueDate {
+					t.Errorf("expected due date %q, got %q", tt.wantDueDate, dueDate)
+				}
+			}
+		})
 	}
 
-	// missing preset
-	dueDate, err = convertPresetToDueTime("", time.Date(2026, time.November, 1, 23, 55, 0, 0, time.UTC))
-	if err == nil {
-		t.Errorf("expected error from missing preset, got %q", dueDate)
+}
+
+func TestDeleteTask(t *testing.T) {
+	router := newTestAPI(t, "test_delete.db").routes()
+
+	body := `{"name": "Work out", "due_time": "2026-11-01T15:00", "notes": ""}`
+	req := httptest.NewRequest("POST", "/api/tasks", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected status code %d, got %d (body: %s)", http.StatusCreated, rec.Code, rec.Body)
+	}
+	var task store.Task
+	if err := json.Unmarshal(rec.Body.Bytes(), &task); err != nil {
+		t.Fatalf("failed to unmarshal response: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		id         string
+		wantStatus int
+	}{
+		{
+			name:       "delete valid tasks",
+			id:         strconv.FormatInt(task.ID, 10),
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "delete non-existing tasks",
+			id:         strconv.FormatInt(task.ID+111, 10),
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "delete non-numeric tasks",
+			id:         "abc",
+			wantStatus: http.StatusNotFound,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest("DELETE", fmt.Sprintf("/api/tasks/%s", tt.id), strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tt.wantStatus {
+				t.Errorf("expected status code %d, got %d (body: %s)", tt.wantStatus, rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestBulkUpdate(t *testing.T) {
+	router := newTestAPI(t, "test_bulk_update_task.db").routes()
+
+	// create five tasks
+	var tasks []store.Task
+	for i := range 5 {
+		name := fmt.Sprintf("Task %d", i+1)
+		dueTime := fmt.Sprintf("2026-11-%02dT15:00", i+1)
+		body := fmt.Sprintf(`{"name": "%s", "due_time": "%s", "notes": ""}`, name, dueTime)
+		req := httptest.NewRequest("POST", "/api/tasks", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("expected status code %d, got %d (body: %s)", http.StatusCreated, rec.Code, rec.Body)
+		}
+		var result store.Task
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatalf("failed to unmarshal response: %v", err)
+		}
+		tasks = append(tasks, result)
+	}
+
+	// test cases
+	testCases := []struct {
+		name       string
+		ids        string
+		action     string
+		wantStatus int
+	}{
+		{
+			name:       "complete tasks 0 and 2",
+			ids:        fmt.Sprintf("%d,%d", tasks[0].ID, tasks[2].ID),
+			action:     "complete",
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "cancel tasks 1 and 4",
+			ids:        fmt.Sprintf("%d,%d", tasks[1].ID, tasks[4].ID),
+			action:     "cancel",
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "delete task 3",
+			ids:        fmt.Sprintf("%d", tasks[3].ID),
+			action:     "delete",
+			wantStatus: http.StatusNoContent,
+		},
+		{
+			name:       "invalid action",
+			ids:        fmt.Sprintf("%d", tasks[1].ID),
+			action:     "delay",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "missing tasks",
+			ids:        "",
+			action:     "complete",
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name:       "non-numeric task IDs",
+			ids:        `"abc"`,
+			action:     "cancel",
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+
+	for _, tt := range testCases {
+		t.Run(tt.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"action": "%s", "ids": [%s]}`, tt.action, tt.ids)
+			req := httptest.NewRequest("POST", "/api/tasks/bulk", strings.NewReader(body))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("expected status code %d, got %d (body: %s, input: %s)", tt.wantStatus, rec.Code, rec.Body, body)
+			}
+		})
 	}
 }

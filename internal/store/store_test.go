@@ -1,6 +1,9 @@
 package store
 
 import (
+	"errors"
+	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -116,13 +119,13 @@ func TestUpdateTask(t *testing.T) {
 		t.Fatalf("CreateTask failed: %v", err)
 	}
 	if task.Name != "Original Task" {
-		t.Errorf("expected updated task name to be 'Original Task', got '%s'", task.Name)
+		t.Errorf("expected task name to be 'Original Task', got '%s'", task.Name)
 	}
 	if task.DueTime != "2024-10-01T12:00" {
-		t.Errorf("expected updated task due time to be '2024-10-01T12:00', got '%s'", task.DueTime)
+		t.Errorf("expected task due time to be '2024-10-01T12:00', got '%s'", task.DueTime)
 	}
 	if task.Notes != nil {
-		t.Errorf("expected updated task notes to be nil, got '%s'", *task.Notes)
+		t.Errorf("expected task notes to be nil, got '%s'", *task.Notes)
 	}
 
 	// Update the task
@@ -151,5 +154,149 @@ func TestUpdateTask(t *testing.T) {
 	}
 	if updatedTask.Status != task.Status {
 		t.Errorf("expected updated task status to remain '%s', got '%s'", task.Status, updatedTask.Status)
+	}
+}
+
+func TestDeleteTask(t *testing.T) {
+	ctx := t.Context()
+	dbPath := t.TempDir() + "/store_delete_test.db"
+	store, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer store.Close()
+
+	// Create a task to update
+	task, err := store.CreateTask(ctx, "Original Task", "2024-10-01T12:00", nil)
+	if err != nil {
+		t.Fatalf("CreateTask failed: %v", err)
+	}
+	if task.Name != "Original Task" {
+		t.Errorf("expected task name to be 'Original Task', got '%s'", task.Name)
+	}
+	if task.DueTime != "2024-10-01T12:00" {
+		t.Errorf("expected task due time to be '2024-10-01T12:00', got '%s'", task.DueTime)
+	}
+	if task.Notes != nil {
+		t.Errorf("expected task notes to be nil, got '%s'", *task.Notes)
+	}
+
+	// delete existing task
+	err = store.DeleteTask(ctx, task.ID)
+	if err != nil {
+		t.Errorf("expected task to be deleted, but had error %v", err)
+	}
+
+	// delete non-existing task
+	err = store.DeleteTask(ctx, 999)
+	if err == nil {
+		t.Errorf("expected task deletion to fail, but got success")
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Errorf("expected task deletion to return %v, got %v", ErrNotFound, err)
+	}
+}
+
+func TestBulkUpdateStatus(t *testing.T) {
+	ctx := t.Context()
+	dbPath := t.TempDir() + "/store_bulk_update_status_test.db"
+	store, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer store.Close()
+
+	// Create a bunch of tasks to update
+	var tasks []Task
+	for i := range 3 {
+		name := fmt.Sprintf("Task %d", i+1)
+		dueDate := fmt.Sprintf("2024-10-%02dT12:00", i+1)
+		task, err := store.CreateTask(ctx, name, dueDate, nil)
+		if err != nil {
+			t.Fatalf("CreateTask failed: %v", err)
+		}
+		tasks = append(tasks, task)
+	}
+
+	tests := []struct {
+		name   string
+		ids    []int64
+		status string
+	}{
+		{
+			name:   "complete",
+			ids:    []int64{tasks[0].ID, tasks[2].ID},
+			status: StatusComplete,
+		},
+		{
+			name:   "canceled",
+			ids:    []int64{tasks[0].ID, tasks[1].ID},
+			status: StatusCanceled,
+		},
+	}
+
+	prevTasks, err := store.ListTasks(ctx)
+	if err != nil {
+		t.Fatalf("ListTasks failed: %v", err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := store.BulkUpdateTaskStatus(ctx, tt.ids, tt.status)
+			if err != nil {
+				t.Fatalf("BulkUpdateTaskStatus failed: %v", err)
+			}
+			curTasks, err := store.ListTasks(ctx)
+			if err != nil {
+				t.Fatalf("BulkUpdateTaskStatus failed: %v", err)
+			}
+			for i, curTask := range curTasks {
+				if slices.Contains(tt.ids, curTask.ID) {
+					if curTask.Status != tt.status {
+						t.Errorf("expected task status '%s', got '%s'", tt.status, curTask.Status)
+					}
+				} else {
+					if curTask.Status != prevTasks[i].Status {
+						t.Errorf("expected task status '%s', got '%s'", tt.status, curTask.Status)
+					}
+				}
+				prevTasks = curTasks
+			}
+		})
+	}
+}
+
+func TestBulkDelete(t *testing.T) {
+	ctx := t.Context()
+	dbPath := t.TempDir() + "/store_bulk_delete_test.db"
+	store, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("failed to open store: %v", err)
+	}
+	defer store.Close()
+
+	// Create a bunch of tasks to update
+	var tasks []Task
+	for i := range 3 {
+		name := fmt.Sprintf("Task %d", i+1)
+		dueDate := fmt.Sprintf("2024-10-%02dT12:00", i+1)
+		task, err := store.CreateTask(ctx, name, dueDate, nil)
+		if err != nil {
+			t.Fatalf("CreateTask failed: %v", err)
+		}
+		tasks = append(tasks, task)
+	}
+
+	deleteIds := []int64{tasks[0].ID, tasks[1].ID}
+	err = store.BulkDeleteTask(ctx, deleteIds)
+	if err != nil {
+		t.Fatalf("BulkDeleteTask failed: %v", err)
+	}
+
+	curTasks, err := store.ListTasks(ctx)
+	if err != nil {
+		t.Fatalf("ListTasks failed: %v", err)
+	}
+	if len(curTasks) != 1 {
+		t.Errorf("expected 1 remaining tasks, got %d", len(curTasks))
 	}
 }

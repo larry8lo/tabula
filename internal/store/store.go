@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,9 +14,15 @@ import (
 )
 
 var ErrNotFound = errors.New("not found")
+var ErrNoIDs = errors.New("no ids")
+var ErrInvalidStatus = errors.New("invalid status")
 
 const TimeFormat = "2006-01-02T15:04"
 const CreatedTimeFormat = "2006-01-02T15:04:05"
+
+const StatusInProgress = "in_progress"
+const StatusComplete = "complete"
+const StatusCanceled = "canceled"
 
 const createTasksTableSQL = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -41,6 +49,12 @@ CREATE TABLE IF NOT EXISTS recurring_tasks (
 );
 `
 
+const getTaskSQL = `
+	SELECT id, name, due_time, status, created_at, notes, notified, recurring_task_id
+	FROM tasks
+	WHERE id = ?
+`
+
 const listTasksSQL = `
 SELECT id, name, due_time, status, created_at, notes, notified, recurring_task_id
 FROM tasks
@@ -50,6 +64,10 @@ ORDER BY due_time ASC, id ASC
 const createTaskSQL = `
 INSERT INTO tasks (name, due_time, status, created_at, notes)
 VALUES (?, ?, ?, ?, ?)
+`
+
+const deleteTaskSQL = `
+DELETE FROM tasks WHERE id = ?
 `
 
 type Store struct {
@@ -99,11 +117,7 @@ func (s *Store) initSchema(ctx context.Context) error {
 }
 
 func (s *Store) GetTask(ctx context.Context, id int64) (Task, error) {
-	row := s.db.QueryRowContext(ctx, `
-		SELECT id, name, due_time, status, created_at, notes, notified, recurring_task_id
-		FROM tasks
-		WHERE id = ?
-	`, id)
+	row := s.db.QueryRowContext(ctx, getTaskSQL, id)
 	task := Task{}
 	if err := row.Scan(&task.ID, &task.Name, &task.DueTime, &task.Status, &task.CreatedAt,
 		&task.Notes, &task.Notified, &task.RecurringTaskID); err != nil {
@@ -135,9 +149,8 @@ func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 }
 
 func (s *Store) CreateTask(ctx context.Context, name, dueTime string, notes *string) (Task, error) {
-	status := "in_progress"
 	createdAt := time.Now().Format(CreatedTimeFormat)
-	res, err := s.db.ExecContext(ctx, createTaskSQL, name, dueTime, status, createdAt, notes)
+	res, err := s.db.ExecContext(ctx, createTaskSQL, name, dueTime, StatusInProgress, createdAt, notes)
 	if err != nil {
 		return Task{}, err
 	}
@@ -207,4 +220,61 @@ func (s *Store) UpdateTask(ctx context.Context, id int64, tu TaskUpdate) (Task, 
 		return Task{}, ErrNotFound
 	}
 	return s.GetTask(ctx, id)
+}
+
+func (s *Store) DeleteTask(ctx context.Context, id int64) error {
+	res, err := s.db.ExecContext(ctx, deleteTaskSQL, id)
+	if err != nil {
+		return err
+	}
+	rows, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	// fmt.Fprintf(os.Stderr, "DeleteTask: id=%d, rowsAffected=%d\n", id, rows)
+	if rows != 1 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) BulkUpdateTaskStatus(ctx context.Context, ids []int64, status string) error {
+	if len(ids) == 0 {
+		return ErrNoIDs
+	}
+	if !slices.Contains([]string{StatusInProgress, StatusComplete, StatusCanceled}, status) {
+		return ErrInvalidStatus
+	}
+	values := []any{status}
+	bulkUpdateSQL := fmt.Sprintf("UPDATE tasks SET status = ? WHERE id IN (%s)", placeholdersInList(len(ids)))
+	_, err := s.db.ExecContext(ctx, bulkUpdateSQL, append(values, genericSlice(ids)...)...)
+	return err
+}
+
+func (s *Store) BulkDeleteTask(ctx context.Context, ids []int64) error {
+	if len(ids) == 0 {
+		return ErrNoIDs
+	}
+	bulkDeleteSQL := fmt.Sprintf("DELETE FROM tasks WHERE id IN (%s)", placeholdersInList(len(ids)))
+	_, err := s.db.ExecContext(ctx, bulkDeleteSQL, genericSlice(ids)...)
+	return err
+}
+
+func genericSlice[T any](array []T) []any {
+	result := make([]any, len(array))
+	for i := range len(array) {
+		result[i] = array[i]
+	}
+	return result
+}
+
+func placeholdersInList(n int) string {
+	var sb strings.Builder
+	for i := range n {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		sb.WriteString("?")
+	}
+	return sb.String()
 }
