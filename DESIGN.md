@@ -2,10 +2,10 @@
 
 > Rewrite of the Tabula task/reminder app (currently Python + Flask) in Go, as a project for learning HTTP servers and concurrency.
 
-**Status:** Stage 3 complete; stage 2 column migrations and stage 4 next
+**Status:** Stages 1–3 complete; stage 4 (schedules and recurring API) next
 **Owner:** Lawrence Lo
 **Branch:** `go-rewrite`
-**Last updated:** 2026-11-21
+**Last updated:** 2026-11-23
 
 ---
 
@@ -230,7 +230,7 @@ tabula/
 | # | Stage | Builds | Go concepts | Done when | Status |
 |---|---|---|---|---|---|
 | 1 | Server skeleton | Serve `/` and `/static/` from embedded files; request logging; graceful shutdown | `net/http`, `http.Handler`, `ServeMux`, `//go:embed`, `log/slog`, `signal.NotifyContext`, `Server.Shutdown`, flags | The Go binary serves the UI (API calls fail for now), logs each request, and exits cleanly on Ctrl-C while a request is in flight | ✔️ |
-| 2 | Data layer | `internal/store`: open and migrate the schema; task and rule CRUD | `database/sql`, connection pools, `Scan`, `NULL` handling, transactions, contexts on queries | Store tests pass against a temporary database, and the store can read an existing `tabula.db` | 🚧 Column migrations for older databases still to do |
+| 2 | Data layer | `internal/store`: open and migrate the schema; task and rule CRUD | `database/sql`, connection pools, `Scan`, `NULL` handling, transactions, contexts on queries | Store tests pass against a temporary database, and the store can read an existing `tabula.db` | ✔️ |
 | 3 | Task API | All `/api/tasks` endpoints | JSON encoding and decoding, struct tags, validation, partial updates (absent vs. `null`), `httptest` | Handler tests pass, and the existing web UI works against the Go server for one-time tasks | ✔️ |
 | 4 | Schedules and recurring API | `internal/schedule` and the `/api/recurring` endpoints | Modeling a JSON union, `time` arithmetic, weekday conversion (Python's Monday = 0 vs. Go's Sunday = 0), injected clocks | Table-driven schedule tests pass, including month-end and week boundaries; recurring rules work in the UI | 💡 |
 | 5 | Background worker | `internal/worker`: generation and notifications | Goroutines, `time.Ticker`, `select`, `context` cancellation, `sync.WaitGroup`, `exec.CommandContext`, `go test -race` | Q6 is reproduced by a concurrent test and then fixed; the worker stops cleanly on shutdown | 💡 |
@@ -255,5 +255,7 @@ Status key: 💡 not started · 🚧 in progress · ✔️ done
 | 2026-11-15 | Standard library `net/http` routing (no framework); `modernc.org/sqlite` (pure Go) as the database driver. |
 | 2026-11-15 | Go module at the repo root, so `//go:embed` can include the existing `static/` and `templates/`. |
 | 2026-11-20 | Error messages name the specific problem (`name is required`, `task not found`) instead of matching Python's text. Clients display but don't parse them, so compatibility is unaffected; status codes still match Python. |
+| 2026-11-23 | Stage 2 complete: `Open` adds the `notes`, `notified`, and `recurring_task_id` columns to databases from older Tabula versions, as Python's `init_db()` does; the migration is safe to repeat. Without `-db`, the server uses `~/.tabula/tabula.db`, creating the directory if needed. |
+| 2026-11-23 | Code organized into files by concern (`main.go`, `routes.go`, `tasks.go`, `validate.go`, `middleware.go`, `respond.go`), with tests alongside. `run` takes its context, log output, and a ready callback as parameters, so it can be tested end to end on a random port. |
 | 2026-11-21 | Stage 3 complete: all `/api/tasks` endpoints implemented, and the existing web UI verified against the Go server with a copy of the real database. `DELETE` keeps Python's `204` for missing ids (Q3). Bulk operations are single SQL statements, which SQLite runs atomically, so they need no explicit transaction. |
 | 2026-11-20 | `due_time` is validated on create and update (Q8); preset due times use Python's format, `YYYY-MM-DDTHH:MM` local (`store.TimeFormat`). |

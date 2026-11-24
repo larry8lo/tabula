@@ -1,3 +1,4 @@
+// Package store provides access to Tabula's SQLite database.
 package store
 
 import (
@@ -13,16 +14,35 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var ErrNotFound = errors.New("not found")
-var ErrNoIDs = errors.New("no ids")
-var ErrInvalidStatus = errors.New("invalid status")
+var (
+	// ErrNotFound is returned when a task or rule doesn't exist.
+	ErrNotFound = errors.New("not found")
 
-const TimeFormat = "2006-01-02T15:04"
-const CreatedTimeFormat = "2006-01-02T15:04:05"
+	// ErrNoIDs is returned when no ids are provided to bulk update.
+	ErrNoIDs = errors.New("no ids")
 
-const StatusInProgress = "in_progress"
-const StatusComplete = "complete"
-const StatusCanceled = "canceled"
+	// ErrInvalidStatus is returned when an invalid status is provided to update task.
+	ErrInvalidStatus = errors.New("invalid status")
+)
+
+const (
+	// TimeFormat is the time format for due time
+	TimeFormat = "2006-01-02T15:04"
+
+	// CreatedTimeFormat is used for created_at field
+	CreatedTimeFormat = "2006-01-02T15:04:05"
+)
+
+const (
+	// StatusInProgress is status for an in-progress task
+	StatusInProgress = "in_progress"
+
+	// StatusComplete is status for a completed task
+	StatusComplete = "complete"
+
+	// StatusCanceled is status for a canceled task
+	StatusCanceled = "canceled"
+)
 
 const createTasksTableSQL = `
 CREATE TABLE IF NOT EXISTS tasks (
@@ -36,6 +56,14 @@ CREATE TABLE IF NOT EXISTS tasks (
     recurring_task_id INTEGER
 );
 `
+
+const taskColumnsSQL = "PRAGMA table_info(tasks)"
+
+var taskColumnMigrations = []struct{ name, ddl string }{
+	{"notes", "ALTER TABLE tasks ADD COLUMN notes TEXT"},
+	{"notified", "ALTER TABLE tasks ADD COLUMN notified INTEGER NOT NULL DEFAULT 0"},
+	{"recurring_task_id", "ALTER TABLE tasks ADD COLUMN recurring_task_id INTEGER"},
+}
 
 const createRecurringTasksTableSQL = `
 CREATE TABLE IF NOT EXISTS recurring_tasks (
@@ -70,6 +98,7 @@ const deleteTaskSQL = `
 DELETE FROM tasks WHERE id = ?
 `
 
+// Store provides access to tasks in the database
 type Store struct {
 	db *sql.DB
 }
@@ -86,6 +115,7 @@ type Task struct {
 	RecurringTaskID *int64  `json:"recurring_task_id"`
 }
 
+// Open opens the database to work with tasks.
 func Open(ctx context.Context, path string) (*Store, error) {
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)")
 	if err != nil {
@@ -103,6 +133,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return s, nil
 }
 
+// Close closes the database.
 func (s *Store) Close() error {
 	return s.db.Close()
 }
@@ -112,13 +143,47 @@ func (s *Store) initSchema(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	err = s.migrateSchema(ctx)
+	if err != nil {
+		return err
+	}
 	_, err = s.db.ExecContext(ctx, createRecurringTasksTableSQL)
 	return err
 }
 
+func (s *Store) migrateSchema(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, taskColumnsSQL)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var cols []string
+	for rows.Next() {
+		var cid, name, t, nn, pk string
+		var dv *string
+		if err := rows.Scan(&cid, &name, &t, &nn, &dv, &pk); err != nil {
+			return err
+		}
+		cols = append(cols, name)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, tc := range taskColumnMigrations {
+		if !slices.Contains(cols, tc.name) {
+			_, err := s.db.ExecContext(ctx, tc.ddl)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// GetTask returns task specified by id.
 func (s *Store) GetTask(ctx context.Context, id int64) (Task, error) {
 	row := s.db.QueryRowContext(ctx, getTaskSQL, id)
-	task := Task{}
+	var task Task
 	if err := row.Scan(&task.ID, &task.Name, &task.DueTime, &task.Status, &task.CreatedAt,
 		&task.Notes, &task.Notified, &task.RecurringTaskID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -129,6 +194,7 @@ func (s *Store) GetTask(ctx context.Context, id int64) (Task, error) {
 	return task, nil
 }
 
+// ListTasks returns all tasks in Store.
 func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 	rows, err := s.db.QueryContext(ctx, listTasksSQL)
 	if err != nil {
@@ -148,6 +214,7 @@ func (s *Store) ListTasks(ctx context.Context) ([]Task, error) {
 	return tasks, rows.Err()
 }
 
+// CreateTask adds a new task in the Store and returns the task.
 func (s *Store) CreateTask(ctx context.Context, name, dueTime string, notes *string) (Task, error) {
 	createdAt := time.Now().Format(CreatedTimeFormat)
 	res, err := s.db.ExecContext(ctx, createTaskSQL, name, dueTime, StatusInProgress, createdAt, notes)
@@ -161,20 +228,24 @@ func (s *Store) CreateTask(ctx context.Context, name, dueTime string, notes *str
 	return s.GetTask(ctx, id)
 }
 
+// Optional holds a value and whether that value was set.
 type Optional[T any] struct {
 	Set   bool
 	Value T
 }
 
+// NewOptional creates a new Optional.
 func NewOptional[T any](value T) Optional[T] {
 	return Optional[T]{Set: true, Value: value}
 }
 
+// UnmarshalJSON implements json.Unmarshaler. It records that the field was present, then decodes its value.
 func (o *Optional[T]) UnmarshalJSON(data []byte) error {
 	o.Set = true
 	return json.Unmarshal(data, &o.Value)
 }
 
+// TaskUpdate contains optional fields to update a task.
 type TaskUpdate struct {
 	Name    Optional[string]
 	DueTime Optional[string]
@@ -182,6 +253,7 @@ type TaskUpdate struct {
 	Notes   Optional[*string]
 }
 
+// UpdateTask changes fields of a task as specified by TaskUpdate.
 func (s *Store) UpdateTask(ctx context.Context, id int64, tu TaskUpdate) (Task, error) {
 
 	fields := []string{}
@@ -222,6 +294,7 @@ func (s *Store) UpdateTask(ctx context.Context, id int64, tu TaskUpdate) (Task, 
 	return s.GetTask(ctx, id)
 }
 
+// DeleteTask removes a task from the store.
 func (s *Store) DeleteTask(ctx context.Context, id int64) error {
 	res, err := s.db.ExecContext(ctx, deleteTaskSQL, id)
 	if err != nil {
@@ -231,44 +304,54 @@ func (s *Store) DeleteTask(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	// fmt.Fprintf(os.Stderr, "DeleteTask: id=%d, rowsAffected=%d\n", id, rows)
 	if rows != 1 {
 		return ErrNotFound
 	}
 	return nil
 }
 
-func (s *Store) BulkUpdateTaskStatus(ctx context.Context, ids []int64, status string) error {
+// SetTasksStatus changes status of one to many tasks.
+func (s *Store) SetTasksStatus(ctx context.Context, ids []int64, status string) error {
 	if len(ids) == 0 {
 		return ErrNoIDs
 	}
-	if !slices.Contains([]string{StatusInProgress, StatusComplete, StatusCanceled}, status) {
+	if !ValidStatus(status) {
 		return ErrInvalidStatus
 	}
 	values := []any{status}
-	bulkUpdateSQL := fmt.Sprintf("UPDATE tasks SET status = ? WHERE id IN (%s)", placeholdersInList(len(ids)))
-	_, err := s.db.ExecContext(ctx, bulkUpdateSQL, append(values, genericSlice(ids)...)...)
+	bulkUpdateSQL := fmt.Sprintf("UPDATE tasks SET status = ? WHERE id IN (%s)", placeholders(len(ids)))
+	_, err := s.db.ExecContext(ctx, bulkUpdateSQL, append(values, anySlice(ids)...)...)
 	return err
 }
 
-func (s *Store) BulkDeleteTask(ctx context.Context, ids []int64) error {
+// DeleteTasks removes one to many tasks.
+func (s *Store) DeleteTasks(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return ErrNoIDs
 	}
-	bulkDeleteSQL := fmt.Sprintf("DELETE FROM tasks WHERE id IN (%s)", placeholdersInList(len(ids)))
-	_, err := s.db.ExecContext(ctx, bulkDeleteSQL, genericSlice(ids)...)
+	bulkDeleteSQL := fmt.Sprintf("DELETE FROM tasks WHERE id IN (%s)", placeholders(len(ids)))
+	_, err := s.db.ExecContext(ctx, bulkDeleteSQL, anySlice(ids)...)
 	return err
 }
 
-func genericSlice[T any](array []T) []any {
-	result := make([]any, len(array))
-	for i := range len(array) {
-		result[i] = array[i]
+// ValidStatus reports whether status is a valid task status.
+func ValidStatus(status string) bool {
+	return slices.Contains([]string{
+		StatusInProgress,
+		StatusComplete,
+		StatusCanceled,
+	}, status)
+}
+
+func anySlice[T any](s []T) []any {
+	result := make([]any, len(s))
+	for i := range len(s) {
+		result[i] = s[i]
 	}
 	return result
 }
 
-func placeholdersInList(n int) string {
+func placeholders(n int) string {
 	var sb strings.Builder
 	for i := range n {
 		if i > 0 {
