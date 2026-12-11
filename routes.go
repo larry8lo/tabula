@@ -24,5 +24,10 @@ func (a *api) routes() http.Handler {
 	mux.HandleFunc("PATCH /api/tasks/{id}", a.updateTask)
 	mux.HandleFunc("DELETE /api/tasks/{id}", a.deleteTask)
 	mux.HandleFunc("POST /api/tasks/bulk", a.bulkUpdate)
+	mux.HandleFunc("GET /api/recurring", a.listRecurringTasks)
+	mux.HandleFunc("GET /api/recurring/{id}", a.getRecurringTask)
+	mux.HandleFunc("POST /api/recurring", a.createRecurringTask)
+	mux.HandleFunc("PATCH /api/recurring/{id}", a.updateRecurringTask)
+	mux.HandleFunc("DELETE /api/recurring/{id}", a.deleteRecurringTask)
 	return mux
 }

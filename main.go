@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"sync"
 	"syscall"
 	"time"
 
@@ -42,6 +44,32 @@ func run(ctx context.Context, addr string, dbPath string, stderr io.Writer, read
 	if ready != nil {
 		ready(ln.Addr())
 	}
+
+	// desktop notification only works on MacOS
+	notifyFn := osascriptNotify
+	if runtime.GOOS != "darwin" {
+		notifyFn = func(ctx context.Context, title, message string) error {
+			logger.Info("notification skipped (not macOS)", "title", title, "message", message)
+			return nil
+		}
+	}
+
+	// Start generator
+	gen := Generator{
+		store:  s,
+		logger: logger,
+		now:    time.Now,
+		notify: notifyFn,
+	}
+	genCtx, stopGen := context.WithCancel(context.Background())
+	ticker := time.NewTicker(30 * time.Second)
+	var wg sync.WaitGroup
+	wg.Go(func() { gen.Run(genCtx, ticker.C) })
+	defer func() {
+		stopGen()
+		wg.Wait()
+		ticker.Stop()
+	}()
 
 	// run server in a goroutine so we can shut it down gracefully
 	logger.Info("listening", "addr", ln.Addr())

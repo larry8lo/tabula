@@ -17,6 +17,7 @@ var (
 	errInvalidStatus        = errors.New("invalid status")
 )
 
+// validateName ensures that name of a task is not empty.
 func validateName(name string) (string, error) {
 	s := strings.TrimSpace(name)
 	if s == "" {
@@ -25,6 +26,8 @@ func validateName(name string) (string, error) {
 	return s, nil
 }
 
+// validateDueTime ensures due time is in an approved format, either
+// `2026-11-12T19:00` or `2026-11-12T19:00:00.000Z`
 func validateDueTime(dueTime string) (string, error) {
 	s := strings.TrimSpace(dueTime)
 	if s == "" {
@@ -39,6 +42,7 @@ func validateDueTime(dueTime string) (string, error) {
 	return s, errDueTimeInvalidFormat
 }
 
+// validateStatus ensures status is valid.
 func validateStatus(status string) (string, error) {
 	s := strings.TrimSpace(status)
 	if !store.ValidStatus(s) {
@@ -47,6 +51,8 @@ func validateStatus(status string) (string, error) {
 	return s, nil
 }
 
+// presetDueTime takes a preset string and current time, and computes and
+// returns the due time
 func presetDueTime(preset string, now time.Time) (string, error) {
 	s := strings.TrimSpace(preset)
 	if s == "" {
@@ -77,6 +83,7 @@ func presetDueTime(preset string, now time.Time) (string, error) {
 	return dueDate.Format(store.TimeFormat), nil
 }
 
+// cleanNotes trims spaces off notes if not nil.
 func cleanNotes(notes *string) *string {
 	if notes == nil {
 		return nil

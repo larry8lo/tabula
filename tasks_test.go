@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -49,83 +50,83 @@ func errorMessage(rec *httptest.ResponseRecorder) (string, error) {
 }
 
 func TestCreateTask(t *testing.T) {
+	tests := []struct {
+		name       string
+		body       string
+		wantStatus int
+		wantErr    string
+	}{
+		{
+			name:       "create task nominal",
+			body:       `{"name": " Call dentist ", "due_time": "2026-11-18T15:00", "notes": ""}`,
+			wantStatus: http.StatusCreated,
+		},
+		{
+			name:       "create task missing name",
+			body:       `{"name": " ", "due_time": "2026-11-18T15:00", "notes": ""}`,
+			wantStatus: http.StatusBadRequest,
+			wantErr:    errNameRequired.Error(),
+		},
+		{
+			name:       "create task missing due_time",
+			body:       `{"name": " New Task ", "due_time": " ", "notes": ""}`,
+			wantStatus: http.StatusBadRequest,
+			wantErr:    errDueTimeRequired.Error(),
+		},
+		{
+			name:       "create task invalid due_time format",
+			body:       `{"name": " New Task ", "due_time": "2026-11-19", "notes": ""}`,
+			wantStatus: http.StatusBadRequest,
+			wantErr:    errDueTimeInvalidFormat.Error(),
+		},
+	}
+
 	router := newTestAPI(t, "test_create_task.db").routes()
-	req := httptest.NewRequest("POST", "/api/tasks",
-		strings.NewReader(`{"name": " Call dentist ", "due_time": "2026-11-18T15:00", "notes": ""}`))
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", "/api/tasks", strings.NewReader(tt.body))
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("want status code %d, got %d (body: %s)", http.StatusCreated, rec.Code, rec.Body)
-	}
-	var result store.Task
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-	if result.Name != "Call dentist" {
-		t.Errorf("want task name to be 'Call dentist', got '%s'", result.Name)
-	}
-	if result.DueTime != "2026-11-18T15:00" {
-		t.Errorf("want task due time to be '2026-11-18T15:00', got '%s'", result.DueTime)
-	}
-	if result.Notes != nil {
-		t.Errorf("want task notes to be nil, got '%s'", *result.Notes)
-	}
-	if result.Status != "in_progress" {
-		t.Errorf("want task status to be 'in_progress', got '%s'", result.Status)
-	}
-}
-
-func TestCreateTaskBadInput(t *testing.T) {
-	router := newTestAPI(t, "test_create_task.db").routes()
-
-	// missing name
-	req := httptest.NewRequest("POST", "/api/tasks",
-		strings.NewReader(`{"name": " ", "due_time": "2026-11-18T15:00", "notes": ""}`))
-	rec := httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("want %d for missing name, got %d", http.StatusBadRequest, rec.Code)
-	}
-
-	errMsg, err := errorMessage(rec)
-	if err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-	if errMsg != errNameRequired.Error() {
-		t.Errorf("want error message '%s', got '%s'", errNameRequired.Error(), errMsg)
-	}
-
-	// missing due date
-	req = httptest.NewRequest("POST", "/api/tasks",
-		strings.NewReader(`{"name": " New Task ", "due_time": " ", "notes": ""}`))
-	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("want %d for missing name, got %d", http.StatusBadRequest, rec.Code)
-	}
-	errMsg, err = errorMessage(rec)
-	if err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-	if errMsg != errDueTimeRequired.Error() {
-		t.Errorf("want error message '%s', got '%s'", errDueTimeRequired.Error(), errMsg)
-	}
-
-	// invalid due date
-	req = httptest.NewRequest("POST", "/api/tasks",
-		strings.NewReader(`{"name": " New Task ", "due_time": "2026-11-19", "notes": ""}`))
-	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("want %d for missing name, got %d", http.StatusBadRequest, rec.Code)
-	}
-	errMsg, err = errorMessage(rec)
-	if err != nil {
-		t.Fatalf("failed to unmarshal response: %v", err)
-	}
-	if errMsg != errDueTimeInvalidFormat.Error() {
-		t.Errorf("want error message '%s', got '%s'", errDueTimeInvalidFormat.Error(), errMsg)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("want status code %d, got %d (body: %s)", http.StatusCreated, rec.Code, rec.Body)
+			}
+			if tt.wantStatus != http.StatusCreated {
+				errMsg, err := errorMessage(rec)
+				if err != nil {
+					t.Fatalf("failed to unmarshal response: %v", err)
+				}
+				if errMsg != tt.wantErr {
+					t.Errorf("want error message '%s', got '%s'", tt.wantErr, errMsg)
+				}
+				return
+			}
+			var want createTaskRequest
+			var result store.Task
+			if err := json.Unmarshal([]byte(tt.body), &want); err != nil {
+				t.Fatalf("failed to unmarshal want: %v", err)
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+				t.Fatalf("failed to unmarshal response: %v", err)
+			}
+			wantName := strings.TrimSpace(want.Name)
+			if result.Name != wantName {
+				t.Errorf("want task name to be '%s', got '%s'", wantName, result.Name)
+			}
+			if result.DueTime != want.DueTime {
+				t.Errorf("want task due time to be '%s', got '%s'", want.DueTime, result.DueTime)
+			}
+			wantNotes := want.Notes
+			if want.Notes != nil && *want.Notes == "" {
+				wantNotes = nil
+			}
+			if !reflect.DeepEqual(result.Notes, wantNotes) {
+				t.Errorf("want task notes to be %v, got %v", wantNotes, result.Notes)
+			}
+			if result.Status != "in_progress" {
+				t.Errorf("want task status to be 'in_progress', got '%s'", result.Status)
+			}
+		})
 	}
 }
 
@@ -296,8 +297,8 @@ func TestUpdateTask(t *testing.T) {
 			name:     "unparseable id",
 			path:     "/api/tasks/abc",
 			body:     `{"name": " Call dentist again ", "due_time": "2026-11-18T17:00", "notes": "Change the appointment time"}`,
-			wantCode: http.StatusNotFound,
-			wantErr:  "task not found",
+			wantCode: http.StatusBadRequest,
+			wantErr:  "invalid ID",
 		},
 		{
 			name:     "no updates provided",
@@ -382,7 +383,7 @@ func TestDeleteTask(t *testing.T) {
 		{
 			name:       "delete non-numeric tasks",
 			id:         "abc",
-			wantStatus: http.StatusNotFound,
+			wantStatus: http.StatusBadRequest,
 		},
 	}
 

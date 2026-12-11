@@ -11,18 +11,21 @@ import (
 	"github.com/larry8lo/tabula/internal/store"
 )
 
+// createTaskRequest is payload from UI to create a task.
 type createTaskRequest struct {
 	Name    string  `json:"name"`
 	DueTime string  `json:"due_time"`
 	Notes   *string `json:"notes"`
 }
 
+// createQuickTaskRequest is payload from UI to quick-create a task.
 type createQuickTaskRequest struct {
 	Name   string `json:"name"`
 	Preset string `json:"preset"`
 	Notes  string `json:"notes"`
 }
 
+// updateTaskRequest is payload from UI to update a task.
 type updateTaskRequest struct {
 	Name    store.Optional[string]  `json:"name"`
 	DueTime store.Optional[string]  `json:"due_time"`
@@ -30,6 +33,7 @@ type updateTaskRequest struct {
 	Status  store.Optional[string]  `json:"status"`
 }
 
+// bulkUpdateTaskRequest is payload from UI to bulk-update a task.
 type bulkUpdateTaskRequest struct {
 	IDs    []int64 `json:"ids"`
 	Action string  `json:"action"`
@@ -49,7 +53,7 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "task not found")
+		writeError(w, http.StatusBadRequest, "invalid ID")
 		return 0, false
 	}
 	return id, true
@@ -86,7 +90,7 @@ func (a *api) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	notes := cleanNotes(req.Notes)
 
-	task, err := a.store.CreateTask(r.Context(), name, dueTime, notes)
+	task, err := a.store.CreateTask(r.Context(), name, dueTime, notes, time.Now())
 	if err != nil {
 		a.logger.Error("failed to create task", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
@@ -117,7 +121,7 @@ func (a *api) createQuickTask(w http.ResponseWriter, r *http.Request) {
 
 	notes := cleanNotes(&req.Notes)
 
-	task, err := a.store.CreateTask(r.Context(), name, dueTime, notes)
+	task, err := a.store.CreateTask(r.Context(), name, dueTime, notes, time.Now())
 	if err != nil {
 		a.logger.Error("failed to create task", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal server error")
