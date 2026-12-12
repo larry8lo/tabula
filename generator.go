@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"github.com/larry8lo/tabula/internal/store"
@@ -31,12 +32,22 @@ func (g *Generator) Run(ctx context.Context, tick <-chan time.Time) {
 	}
 }
 
+func (g *Generator) safely(step string, fn func()) {
+	defer func() {
+		if v := recover(); v != nil {
+			g.logger.Error("worker pass panicked", "step", step, "panic", v,
+				"stack", string(debug.Stack()))
+		}
+	}()
+	fn()
+}
+
 // process is the single step in Run loop that generates new instances of
 // recurring tasks, and notifies overdue tasks.
 func (g *Generator) process(ctx context.Context) {
-	g.generate(ctx)
+	g.safely("generate", func() { g.generate(ctx) })
 	if g.notify != nil {
-		g.notifyDueTasks(ctx)
+		g.safely("notifyDueTasks", func() { g.notifyDueTasks(ctx) })
 	}
 }
 

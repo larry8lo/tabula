@@ -14,6 +14,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -23,6 +24,24 @@ import (
 
 //go:embed static templates
 var content embed.FS
+
+// buildVersion returns build vcs.revision and vcs.modified settings
+func buildVersion() (string, string) {
+	info, ok := debug.ReadBuildInfo()
+	if ok {
+		var revision, modified string
+		for _, setting := range info.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				revision = setting.Value
+			case "vcs.modified":
+				modified = setting.Value
+			}
+		}
+		return revision, modified
+	}
+	return "", ""
+}
 
 func run(ctx context.Context, addr string, dbPath string, stderr io.Writer, ready func(net.Addr)) error {
 	logger := slog.New(slog.NewTextHandler(stderr, nil))
@@ -34,7 +53,14 @@ func run(ctx context.Context, addr string, dbPath string, stderr io.Writer, read
 	}
 	defer s.Close()
 	a := &api{store: s, logger: logger}
-	srv := &http.Server{Addr: addr, Handler: logRequests(logger, a.routes())}
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           logRequests(logger, recoverPanics(logger, a.routes())),
+		ReadHeaderTimeout: 5 * time.Second,  // client must send headers within 5s
+		ReadTimeout:       10 * time.Second, // ...and the whole request within 10s
+		WriteTimeout:      10 * time.Second, // from end of request headers to end of response
+		IdleTimeout:       60 * time.Second, // keep-alive connections closed after 60s idle
+	}
 
 	// open port now so we can fail fast if the port is already in use
 	ln, err := net.Listen("tcp", srv.Addr)
@@ -72,7 +98,8 @@ func run(ctx context.Context, addr string, dbPath string, stderr io.Writer, read
 	}()
 
 	// run server in a goroutine so we can shut it down gracefully
-	logger.Info("listening", "addr", ln.Addr())
+	revision, modified := buildVersion()
+	logger.Info("listening", "addr", ln.Addr(), "vcs.revision", revision, "vcs.modified", modified)
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.Serve(ln)

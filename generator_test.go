@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -32,6 +34,24 @@ func (c *fakeClock) Set(t time.Time) {
 	c.t = t
 }
 
+// syncBuffer is a bytes.Buffer that is safe for concurrent use.
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
 type testHarness struct {
 	g      *Generator
 	tick   chan time.Time
@@ -50,8 +70,9 @@ func openStore(t *testing.T, db string) *store.Store {
 	return s
 }
 
-func createTestHarness(t *testing.T, s *store.Store, now *fakeClock, notifyFn func(ctx context.Context, title, message string) error) *testHarness {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+func createTestHarness(t *testing.T, s *store.Store, now *fakeClock,
+	notifyFn func(ctx context.Context, title, message string) error, logOut io.Writer) *testHarness {
+	logger := slog.New(slog.NewTextHandler(logOut, nil))
 	gen := Generator{store: s, logger: logger, now: now.Now, notify: notifyFn}
 	tick := make(chan time.Time)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -90,7 +111,7 @@ func TestRun(t *testing.T) {
 	t0 := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.Local)
 	now := &fakeClock{t: t0}
 	notifyCount, notifyFn := notifyCounter()
-	th := createTestHarness(t, s, now, notifyFn)
+	th := createTestHarness(t, s, now, notifyFn, io.Discard)
 
 	dueTime := time.Date(2026, time.November, 2, 12, 30, 0, 0, time.Local)
 	task, err := s.CreateTask(ctx, "Test Task", dueTime.Format(store.TimeFormat), nil, t0)
@@ -137,7 +158,7 @@ func TestRunCompleted(t *testing.T) {
 	t0 := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.Local)
 	now := &fakeClock{t: t0}
 	notifyCount, notifyFn := notifyCounter()
-	th := createTestHarness(t, s, now, notifyFn)
+	th := createTestHarness(t, s, now, notifyFn, io.Discard)
 
 	dueTime := time.Date(2026, time.November, 2, 12, 30, 0, 0, time.Local)
 	task, err := s.CreateTask(ctx, "Test Task", dueTime.Format(store.TimeFormat), nil, t0)
@@ -191,7 +212,7 @@ func TestRunRecurring(t *testing.T) {
 	// create a Generator and run it
 	now := &fakeClock{t: t0}
 	notifyCount, notifyFn := notifyCounter()
-	th := createTestHarness(t, s, now, notifyFn)
+	th := createTestHarness(t, s, now, notifyFn, io.Discard)
 
 	ts, err := s.ListTasks(th.ctx)
 	if err != nil {
@@ -282,7 +303,7 @@ func TestRunISODueTime(t *testing.T) {
 	t0 := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.Local)
 	now := &fakeClock{t: t0}
 	notifyCount, notifyFn := notifyCounter()
-	th := createTestHarness(t, s, now, notifyFn)
+	th := createTestHarness(t, s, now, notifyFn, io.Discard)
 
 	dueTime := "2026-11-02T20:30:00.000Z"
 	_, err := s.CreateTask(ctx, "Test Task", dueTime, nil, t0)
@@ -307,5 +328,46 @@ func TestRunISODueTime(t *testing.T) {
 	th.tick <- now.Now()
 	if got := notifyCount.Load(); got != 1 {
 		t.Errorf("want notifyCount 0, got %d", got)
+	}
+}
+
+func TestRunRecoversFromPanic(t *testing.T) {
+	s := openStore(t, "generator_panic_test.db")
+	t0 := time.Date(2026, time.November, 1, 12, 0, 0, 0, time.Local)
+	clock := &fakeClock{t: t0}
+
+	var calls atomic.Int32
+	notifyFn := func(ctx context.Context, title, message string) error {
+		if calls.Add(1) == 1 {
+			panic("notifier exploded") // first call only
+		}
+		return nil
+	}
+	var logs syncBuffer
+	th := createTestHarness(t, s, clock, notifyFn, &logs)
+
+	task, err := s.CreateTask(t.Context(), "Feed the dog",
+		t0.Add(30*time.Minute).Format(store.TimeFormat), nil, t0)
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	clock.Set(t0.Add(time.Hour))
+	th.tick <- clock.Now() // pass 1: notify panics, process recovers
+	th.tick <- clock.Now() // received only once pass 1 is over; starts pass 2
+	th.tick <- clock.Now() // pass 2 is done
+
+	if got := calls.Load(); got != 2 {
+		t.Errorf("want 2 notify calls, got %d", got)
+	}
+	got, err := s.GetTask(t.Context(), task.ID)
+	if err != nil {
+		t.Fatalf("GetTask: %v", err)
+	}
+	if got.Notified != 1 {
+		t.Errorf("want task notified after recovery, got %d", got.Notified)
+	}
+	if !strings.Contains(logs.String(), "notifier exploded") {
+		t.Errorf("want panic logged, got log: %s", logs.String())
 	}
 }

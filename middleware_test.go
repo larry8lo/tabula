@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -40,5 +41,34 @@ func TestLogRequests(t *testing.T) {
 				t.Errorf("log entry = %+v, want POST /api/tasks status %d", entry, tt.wantStatus)
 			}
 		})
+	}
+}
+
+func TestRecoverPanics(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /boom", func(w http.ResponseWriter, r *http.Request) {
+		panic("boom")
+	})
+	h := logRequests(logger, recoverPanics(logger, mux))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/boom", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("want status code %d, got %d", http.StatusInternalServerError, rec.Code)
+	}
+	errMsg, err := errorMessage(rec)
+	if err != nil {
+		t.Fatalf("failed to unmarshal response: %v", err)
+	}
+	if !strings.Contains(errMsg, "internal server error") {
+		t.Errorf("want response to contain 'internal server error', got '%s'", errMsg)
+	}
+	logs := buf.String()
+	if !strings.Contains(logs, `"msg":"panic"`) {
+		t.Errorf("want panic logged, got %s", logs)
+	}
+	if !strings.Contains(logs, `"status":500`) {
+		t.Errorf("want request logged with status 500, got %s", logs)
 	}
 }

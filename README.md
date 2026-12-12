@@ -2,31 +2,41 @@
 
 A simple task/reminder web app: toolbar + sortable task table, backed by SQLite.
 
+The server is a single Go binary with the web UI embedded. The original
+Python/Flask server (`app.py`) is still in the repo as a reference; see
+[Notes](#notes).
+
 ## Setup
 
-Requires Python 3.8+.
-
-**Easiest**: `./start.sh` (see [Running in the background](#running-in-the-background)
-below) creates a `.venv` virtualenv next to `app.py` and installs
-dependencies into it automatically the first time it runs — no manual setup
-needed, and it works unmodified on externally managed Python installs (PEP
-668, e.g. Homebrew Python or Debian/Ubuntu system Python) where a bare
-`pip install` is blocked.
-
-**Manual / interactive dev server**:
+Requires Go 1.26 or later.
 
 ```bash
 cd tabula
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python3 app.py
+go build -o bin/tabula .
+./start.sh
 ```
 
 Then open **http://127.0.0.1:5050** in your browser.
 
 The database file is created automatically at `~/.tabula/tabula.db` the
-first time the app starts.
+first time the app starts. A database written by the Python version works
+as is: the Go server adds anything it needs on startup.
+
+**Rebuild after changing the code or pulling updates.** `start.sh` runs
+whatever is in `bin/tabula`, and won't rebuild it for you. The first line the
+server logs (`msg=listening`) includes the git commit it was built from
+(`vcs.revision`) and whether it had uncommitted changes (`vcs.modified`), so
+you can check which build is running.
+
+**Running in the foreground**, for development:
+
+```bash
+go run .                                          # 127.0.0.1:5050, ~/.tabula/tabula.db
+go run . -addr 127.0.0.1:5051 -db ./dev.db        # another port and database
+```
+
+Logs go to the terminal; Ctrl-C shuts down gracefully, letting in-flight
+requests finish.
 
 ## Features
 
@@ -53,9 +63,12 @@ first time the app starts.
   recurring one — as an alternative to the inline column editors above.
 - **Desktop notifications** — while the app is running, an in-progress task
   triggers a macOS notification the moment it becomes due (checked every 30s).
-  Each task notifies once; editing its due date re-arms it. macOS-only —
-  the first notification may require granting notification permission to
-  the terminal/Python process in System Settings → Notifications.
+  Each task notifies once; editing its due date re-arms it. macOS-only (other
+  platforms log the notification instead). Notifications are sent with
+  `osascript`, so macOS attributes them to **Script Editor**: if no banner
+  appears, open Script Editor, run `display notification "test"` once and
+  allow notifications, then check System Settings → Notifications → Script
+  Editor (banner style not "None") and any Focus mode.
 - **Auto-refresh on focus** — switching back to the tab or window reloads
   the task list, so changes made elsewhere (another tab, another device on
   the same machine) show up immediately. Skipped while you're mid-edit
@@ -80,19 +93,22 @@ first time the app starts.
   Clicking the **due date** of a recurring task is a schedule-only shortcut
   (the same modal, but name/notes stay fixed) — use the row's **✎** button
   instead to edit its name and notes too. Either way, saving replaces the
-  rule's upcoming preview instance with one reflecting the change; anything
-  already due/past is left alone as history.
+  rule's not-yet-due instances with ones reflecting the change, including
+  any still to come later today; anything already due/past is left alone as
+  history.
 
 ## Running in the background
 
 ```bash
-./start.sh   # sets up .venv (first run only), starts the app, returns to the shell
+./start.sh   # starts bin/tabula in the background, returns to the shell
 ./stop.sh    # stops it
 ```
 
-`start.sh` refuses to start a second instance if one is already running, and
-logs stdout/stderr to `~/.tabula/tabula.log`. `stop.sh` waits for a graceful
-shutdown before force-killing.
+`start.sh` refuses to start a second instance if one is already running,
+fails with a message if `bin/tabula` hasn't been built, and logs to
+`~/.tabula/tabula.log`. `stop.sh` sends `SIGTERM` and waits for the graceful
+shutdown (in-flight requests finish, the background worker stops) before
+force-killing.
 
 ## Using Tabula from Claude (MCP server)
 
@@ -120,11 +136,12 @@ For Claude Desktop, add this to `claude_desktop_config.json` and restart it:
 }
 ```
 
-`mcp.sh` uses the same project-local `.venv` as `start.sh` and installs the
-server's one extra dependency (`requirements-mcp.txt`, needs Python 3.10+) the
+The MCP server is still Python: `mcp.sh` creates a project-local `.venv` and
+installs its one dependency (`requirements-mcp.txt`, needs Python 3.10+) the
 first time it runs. If Tabula isn't running when Claude calls a tool, the
 server launches `./start.sh` for you and waits for it, so reminders and
-desktop notifications work without remembering to start the app.
+desktop notifications work without remembering to start the app. That needs
+`bin/tabula` to be built.
 
 **Tools**
 
@@ -143,9 +160,28 @@ point at an app running elsewhere, and `TABULA_AUTOSTART=0` to stop the server
 launching `./start.sh` on its own (auto-start only ever applies to the default
 local URL).
 
+## Development
+
+```bash
+go test -race ./...   # all tests, with the race detector
+go vet ./...
+```
+
+- **Layout:** HTTP handlers, middleware and the background worker are in
+  package `main` at the repo root (one file per concern); `internal/store`
+  is the SQLite layer and `internal/schedule` the recurring-schedule logic.
+  [`DESIGN.md`](DESIGN.md) covers the API contract, schema, worker, and
+  design decisions.
+- **Try changes against a copy** of your database
+  (`cp ~/.tabula/tabula.db ./dev.db`, then `go run . -addr 127.0.0.1:5051 -db ./dev.db`).
+  Stop the copy afterwards: each running server has its own worker, and two
+  of them would both send notifications.
+
 ## Notes
 
-- Run with `python3 app.py` for local development (Flask's built-in server,
-  debug mode on). For anything beyond personal local use, run it behind a
-  real WSGI server (gunicorn, etc.) instead.
+- The Tabula server only listens on `127.0.0.1`; it has no authentication
+  and is meant for personal, local use.
+- **The Python server** (`app.py`, `requirements.txt`) is kept as a
+  reference. Don't run it and the Go server against the same database at
+  the same time: both would generate recurring tasks and send notifications.
 - To reset all data, stop the app and delete `~/.tabula/tabula.db`.

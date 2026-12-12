@@ -1,11 +1,11 @@
 # Tabula in Go — Design Doc
 
-> Rewrite of the Tabula task/reminder app (currently Python + Flask) in Go, as a project for learning HTTP servers and concurrency.
+> Rewrite of the Tabula task/reminder app (originally Python + Flask) in Go, as a project for learning HTTP servers and concurrency.
 
-**Status:** Stages 1–5 complete; stage 6 (operations) next
+**Status:** Stages 1–6 complete; the Go server is the everyday Tabula. Stage 7 (optional MCP port) and the Q1 fix remain.
 **Owner:** Lawrence Lo
 **Branch:** `go-rewrite`
-**Last updated:** 2026-12-10
+**Last updated:** 2026-12-12
 
 ---
 
@@ -18,7 +18,7 @@ This rewrite replaces the Flask server (`app.py`) with a Go server. It is primar
 ## 2. Goals
 
 - **Drop-in compatible.** The Go server implements the same REST API (endpoints, request and response shapes, and status codes) and uses the same SQLite schema, so the existing frontend (`static/app.js`, `templates/index.html`) and `tabula_mcp.py` work unchanged, against the same `~/.tabula/tabula.db`. Error **message text** is the one intentional difference: the Go server reports which field is wrong (see §4).
-- **A single binary** with the frontend embedded (`//go:embed`), replacing the virtualenv and the start/stop scripts.
+- **A single binary** with the frontend embedded (`//go:embed`), replacing the virtualenv. `start.sh` and `stop.sh` remain, much simpler, as the entry points the MCP server uses (§11).
 - **Correct under concurrency.** Every request runs in its own goroutine, alongside the background worker. Races that are rare in the Python version (see §7, Q6) must be fixed, and verified with `go test -race`.
 - **Clean shutdown.** Ctrl-C or `SIGTERM` stops accepting requests, lets in-flight requests finish, and stops the background worker.
 - **Tested.** Handlers tested with `httptest`, the store against a temporary database, and schedule logic with an injected clock.
@@ -226,13 +226,13 @@ These are documented so the port can decide, case by case, whether to preserve o
 ```
 tabula/
 ├── go.mod                 module github.com/larry8lo/tabula
-├── main.go                flags, wiring, //go:embed, signal handling, shutdown (run)
+├── main.go                flags, wiring, //go:embed, server timeouts, signal handling, shutdown (run)
 ├── routes.go              api type and route table
 ├── tasks.go               /api/tasks handlers, decodeJSON, pathID
 ├── recurring.go           /api/recurring handlers
 ├── validate.go            request field validation and quick-task presets
 ├── respond.go             writeJSON, writeError
-├── middleware.go          request logging
+├── middleware.go          request logging, panic recovery
 ├── generator.go           background worker: generation and notifications
 ├── notify.go              macOS notifications via osascript
 ├── *_test.go              tests alongside each file
@@ -250,7 +250,8 @@ The HTTP handlers and the worker stay in package `main` (one file per concern) r
 - **Database:** `database/sql` with `modernc.org/sqlite`, a pure-Go driver. Avoiding cgo keeps builds and cross-compilation simple.
 - **Embedding:** `main.go` sits at the repo root so `//go:embed static templates` can include the existing frontend; embedded paths can't reach outside the package directory.
 - **Time:** functions that depend on the current time take it as a parameter (or a `now func() time.Time`), so tests can control it.
-- **Configuration:** flags with environment fallbacks: `-addr` (default `127.0.0.1:5050`) and `-db` (default `~/.tabula/tabula.db`).
+- **Configuration:** flags only: `-addr` (default `127.0.0.1:5050`) and `-db` (default `~/.tabula/tabula.db`). The environment fallbacks first planned weren't needed.
+- **Build and run:** `go build -o bin/tabula .`, then `start.sh` runs `bin/tabula` in the background with a PID file and logs to `~/.tabula/tabula.log`; `stop.sh` sends `SIGTERM` (§11).
 
 **Development setup.** Run the Go server on another port (`-addr 127.0.0.1:5051`) against a **copy** of the database (`-db ./dev.db`). Don't run the Python and Go servers on the same database at once: both workers would generate instances and send notifications. To test the MCP server against Go, set `TABULA_URL=http://127.0.0.1:5051` and `TABULA_AUTOSTART=0`.
 
@@ -263,7 +264,7 @@ The HTTP handlers and the worker stay in package `main` (one file per concern) r
 | 3 | Task API | All `/api/tasks` endpoints | JSON encoding and decoding, struct tags, validation, partial updates (absent vs. `null`), `httptest` | Handler tests pass, and the existing web UI works against the Go server for one-time tasks | ✔️ |
 | 4 | Schedules and recurring API | `internal/schedule` and the `/api/recurring` endpoints | Modeling a JSON union, `time` arithmetic, weekday conversion (Python's Monday = 0 vs. Go's Sunday = 0), injected clocks | Table-driven schedule tests pass, including month-end and week boundaries; recurring rules work in the UI | ✔️ |
 | 5 | Background worker | `generator.go`, `notify.go`: generation and notifications | Goroutines, `time.Ticker`, `select`, `context` cancellation, `sync.WaitGroup`, `exec.CommandContext`, `go test -race` | Q6 is reproduced by a concurrent test and then fixed; the worker stops cleanly on shutdown | ✔️ |
-| 6 | Operations | Replace `start.sh`/`stop.sh`; server timeouts; panic recovery | Middleware, `http.Server` timeouts, `http.MaxBytesReader` | The binary runs as the everyday Tabula; the MCP server works against it | 💡 |
+| 6 | Operations | Replace `start.sh`/`stop.sh`; server timeouts; panic recovery | Middleware, `http.Server` timeouts, `http.MaxBytesReader` | The binary runs as the everyday Tabula; the MCP server works against it | ✔️ |
 | 7 | Optional: MCP server in Go | Port `tabula_mcp.py` | stdio protocols, JSON-RPC | Claude can manage tasks through the Go MCP server | 💡 |
 
 Status key: 💡 not started · 🚧 in progress · ✔️ done
@@ -272,12 +273,34 @@ Status key: 💡 not started · 🚧 in progress · ✔️ done
 
 ## 10. Open questions
 
-1. How should a request that arrives during shutdown be handled, and how long should shutdown wait for in-flight requests before giving up?
+1. ~~How should a request that arrives during shutdown be handled, and how long should shutdown wait?~~ **Resolved 2026-12-12:** `Server.Shutdown` stops accepting new connections at once (a request arriving then is refused, and the frontend reloads on its next focus) and waits up to 5 seconds for in-flight requests. The server's read and write timeouts (10 seconds) bound how long any request can take, and SQLite handlers finish in milliseconds.
 2. ~~Q6 fix: unique index, mutex, or both?~~ **Resolved 2026-12-08:** the index only (decision log).
 3. Q1 fix: which single time format to store (UTC or local with offset), and how to migrate existing rows?
 4. ~~SQLite and concurrent writers: WAL and busy timeout, or one writer connection?~~ **Resolved 2026-12-08:** `BEGIN IMMEDIATE` plus the busy timeout (decision log). WAL is still worth considering, so readers don't wait on a writer; it complements `BEGIN IMMEDIATE` rather than replacing it.
 
-## 11. Decision log
+## 11. Operations
+
+**Running.** `start.sh` and `stop.sh` stay as the entry points, because `tabula_mcp.py` autostarts the app by running `start.sh`, and changing the MCP server is a non-goal. `start.sh` refuses to start a second instance (PID file in `~/.tabula/tabula.pid`), exits with an error if `bin/tabula` hasn't been built, and starts the binary in its own process group with output appended to `~/.tabula/tabula.log`. `stop.sh` is unchanged from the Python version: it sends `SIGTERM` to the process group, waits up to 5 seconds, then sends `SIGKILL`. It doesn't build: when the MCP server autostarts Tabula, `go` may not be on the `PATH`, so building is an explicit step.
+
+**Version.** The startup log line (`msg=listening`) includes `vcs.revision` and `vcs.modified`, read with `debug.ReadBuildInfo()` from the VCS information Go embeds in every build. It shows which commit is running, and whether the binary was built from uncommitted changes.
+
+**Server timeouts.**
+
+| Setting | Value | Why |
+|---|---|---|
+| `ReadHeaderTimeout` | 5 s | Drops connections that never finish sending headers |
+| `ReadTimeout` | 10 s | Bounds reading the whole request (bodies are at most 1 MB) |
+| `WriteTimeout` | 10 s | Bounds each handler plus writing its response; kept above the 5-second SQLite `busy_timeout`, so a handler waiting for the write lock isn't cut off |
+| `IdleTimeout` | 60 s | Closes idle keep-alive connections |
+| Shutdown | 5 s | `Server.Shutdown` waits this long for in-flight requests |
+
+**Panic recovery.**
+- **Requests:** `recoverPanics` middleware turns a handler panic into a logged `500 internal server error` with the stack trace. Without it, `net/http` recovers the panic itself but closes the connection, so the client sees a network error and the request is missing from the request log. It sits inside `logRequests` (`logRequests(recoverPanics(mux))`), so the failed request is still logged, with status `500`. `http.ErrAbortHandler` is re-panicked, as `net/http` expects.
+- **Worker:** `net/http` only protects its own goroutines, so an unrecovered panic in the worker would crash the whole server. Each worker step (generation, notification) runs in `Generator.safely`, which recovers, logs the step and stack, and returns, so a panic in one step doesn't skip the other, and the next tick runs normally.
+
+**Request bodies** are limited to 1 MB with `http.MaxBytesReader`; a larger body is rejected as `400 invalid request body`.
+
+## 12. Decision log
 
 | Date | Decision |
 |---|---|
@@ -299,3 +322,7 @@ Status key: 💡 not started · 🚧 in progress · ✔️ done
 | 2026-12-09 | Stage 5 complete. Handlers and worker stay in package `main` instead of `internal/api` and `internal/worker` (§8). |
 | 2026-12-10 | `Open` removes duplicate recurring instances left by the Python version before creating the unique index, keeping the copy the user acted on (§5.1). |
 | 2026-12-10 | Stage 4 complete: `PATCH /api/recurring/{id}` validation errors return `400` with specific messages, and `500`s are logged and return `internal server error`. Verified in the web UI against the live database. |
+| 2026-12-11 | Panic recovery at both boundaries: middleware for requests, and a per-step `recover` in the worker, since `net/http` doesn't protect goroutines it didn't start (§11). Tested by injecting a panicking handler and a notifier that panics once. |
+| 2026-12-11 | Server timeouts: 5 s for headers, 10 s to read and to write, 60 s idle, and 5 s for shutdown (§11). This resolves open question 1. |
+| 2026-12-12 | `start.sh` runs a prebuilt `bin/tabula` and doesn't build it, because the MCP autostart environment may not have `go`. `start.sh`/`stop.sh` stay as entry points for `tabula_mcp.py`. A launchd agent (start at login, restart on crash) is a possible follow-up. |
+| 2026-12-12 | **Stage 6 complete; cutover.** The Go server runs as the everyday Tabula on `127.0.0.1:5050` against the real `~/.tabula/tabula.db`, and the Python MCP server works against it, including autostart through `start.sh`. `app.py` stays in the repo as a reference. |
