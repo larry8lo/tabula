@@ -19,7 +19,7 @@ fi
 
 BIN="$APP_DIR/bin/tabula"
 if [[ ! -x "$BIN" ]]; then
-  echo "tabula binary not found at $BIN; build it with: go build -o bin/tabula ." >&2
+  echo "tabula binary not found at $BIN; build it with: go build -o bin/tabula ./cmd/tabula" >&2
   exit 1
 fi
 

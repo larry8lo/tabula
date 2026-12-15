@@ -35,7 +35,7 @@ func (a *api) routes() http.Handler {
 }
 
 // NewHandler returns an http.Handler that serves the API and static files.
-func NewHandler(store *store.Store, logger *slog.Logger) http.Handler {
-	a := &api{store: store, logger: logger}
+func NewHandler(s *store.Store, logger *slog.Logger) http.Handler {
+	a := &api{store: s, logger: logger}
 	return logRequests(logger, recoverPanics(logger, a.routes()))
 }

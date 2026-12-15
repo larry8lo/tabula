@@ -14,12 +14,13 @@ import (
 // Notifier shows a notification to the user.
 type Notifier func(ctx context.Context, title, message string) error
 
-// Generator runs recurring-task generation on a schedule
+// Generator is the background worker that generates new instances of recurring tasks,
+// and notifies the user of overdue tasks, once at startup and then on every tick.
 type Generator struct {
 	store  *store.Store
 	logger *slog.Logger
 	now    func() time.Time
-	notify func(ctx context.Context, title, message string) error
+	notify Notifier
 }
 
 // NewGenerator returns a new Generator that generates recurring tasks and notifies overdue tasks.

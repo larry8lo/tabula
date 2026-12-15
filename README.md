@@ -2,9 +2,8 @@
 
 A simple task/reminder web app: toolbar + sortable task table, backed by SQLite.
 
-The server is a single Go binary with the web UI embedded. The original
-Python/Flask server (`app.py`) is still in the repo as a reference; see
-[Notes](#notes).
+The server is a single Go binary with the web UI embedded. It replaced the
+original Python/Flask server; see [Notes](#notes).
 
 ## Setup
 
@@ -12,7 +11,7 @@ Requires Go 1.26 or later.
 
 ```bash
 cd tabula
-go build -o bin/tabula .
+go build -o bin/tabula ./cmd/tabula
 ./start.sh
 ```
 
@@ -31,8 +30,8 @@ you can check which build is running.
 **Running in the foreground**, for development:
 
 ```bash
-go run .                                          # 127.0.0.1:5050, ~/.tabula/tabula.db
-go run . -addr 127.0.0.1:5051 -db ./dev.db        # another port and database
+go run ./cmd/tabula                                    # 127.0.0.1:5050, ~/.tabula/tabula.db
+go run ./cmd/tabula -addr 127.0.0.1:5051 -db ./dev.db  # another port and database
 ```
 
 Logs go to the terminal; Ctrl-C shuts down gracefully, letting in-flight
@@ -167,13 +166,15 @@ go test -race ./...   # all tests, with the race detector
 go vet ./...
 ```
 
-- **Layout:** HTTP handlers, middleware and the background worker are in
-  package `main` at the repo root (one file per concern); `internal/store`
-  is the SQLite layer and `internal/schedule` the recurring-schedule logic.
+- **Layout:** `cmd/tabula` is the server binary (flags, wiring, shutdown);
+  `internal/server` has the HTTP handlers and middleware, `internal/worker`
+  the background worker, `internal/store` the SQLite layer and
+  `internal/schedule` the recurring-schedule logic. The web UI lives in
+  `web/` and is embedded into the binary.
   [`DESIGN.md`](DESIGN.md) covers the API contract, schema, worker, and
   design decisions.
 - **Try changes against a copy** of your database
-  (`cp ~/.tabula/tabula.db ./dev.db`, then `go run . -addr 127.0.0.1:5051 -db ./dev.db`).
+  (`cp ~/.tabula/tabula.db ./dev.db`, then `go run ./cmd/tabula -addr 127.0.0.1:5051 -db ./dev.db`).
   Stop the copy afterwards: each running server has its own worker, and two
   of them would both send notifications.
 
@@ -181,7 +182,8 @@ go vet ./...
 
 - The Tabula server only listens on `127.0.0.1`; it has no authentication
   and is meant for personal, local use.
-- **The Python server** (`app.py`, `requirements.txt`) is kept as a
-  reference. Don't run it and the Go server against the same database at
-  the same time: both would generate recurring tasks and send notifications.
+- **The Python server** (`app.py`) was removed after the switch to Go; it's
+  in the git history (`git show d0dec3a:app.py`). Never run it and the Go
+  server against the same database at the same time: both would generate
+  recurring tasks and send notifications.
 - To reset all data, stop the app and delete `~/.tabula/tabula.db`.

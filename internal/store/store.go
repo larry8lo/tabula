@@ -218,7 +218,7 @@ type RecurringTask struct {
 	LastGeneratedDate *string
 }
 
-// parseDueTime parses either stored format. Local times are read in loc.
+// ParseDueTime parses either stored format. Local times are read in loc.
 func ParseDueTime(s string, loc *time.Location) (time.Time, error) {
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t, nil

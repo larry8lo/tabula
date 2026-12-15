@@ -2,10 +2,10 @@
 
 > Rewrite of the Tabula task/reminder app (originally Python + Flask) in Go, as a project for learning HTTP servers and concurrency.
 
-**Status:** Stages 1–6 complete; the Go server is the everyday Tabula. Stage 7 (optional MCP port) and the Q1 fix remain.
+**Status:** Stages 1–6 complete; the Go server is the everyday Tabula. Stage 7 (MCP server in Go) in progress: code restructured into `cmd/` and `internal/` packages; protocol spike next. The Q1 fix remains.
 **Owner:** Lawrence Lo
 **Branch:** `go-rewrite`
-**Last updated:** 2026-12-12
+**Last updated:** 2026-12-14
 
 ---
 
@@ -226,32 +226,37 @@ These are documented so the port can decide, case by case, whether to preserve o
 ```
 tabula/
 ├── go.mod                 module github.com/larry8lo/tabula
-├── main.go                flags, wiring, //go:embed, server timeouts, signal handling, shutdown (run)
-├── routes.go              api type and route table
-├── tasks.go               /api/tasks handlers, decodeJSON, pathID
-├── recurring.go           /api/recurring handlers
-├── validate.go            request field validation and quick-task presets
-├── respond.go             writeJSON, writeError
-├── middleware.go          request logging, panic recovery
-├── generator.go           background worker: generation and notifications
-├── notify.go              macOS notifications via osascript
-├── *_test.go              tests alongside each file
-├── static/                existing frontend, embedded into the binary
-├── templates/index.html
+├── cmd/
+│   ├── tabula/            the server: flags, default db path, signals, wiring, server timeouts, shutdown (run), version logging
+│   └── tabula-mcp/        stage 7: the MCP server (planned)
 ├── internal/
-│   ├── store/             database/sql access: schema init, tasks, recurring rules, generation
+│   ├── server/            HTTP layer: routes, /api/tasks and /api/recurring handlers, validation, JSON helpers, middleware
+│   ├── worker/            background worker (Generator) and notifiers (osascript on macOS, logging elsewhere)
+│   ├── store/             database/sql access: schema init, tasks, recurring rules, generation, ParseDueTime
 │   └── schedule/          schedule types, validation, occurrences and next occurrence (pure; clock passed in)
-├── app.py, tabula_mcp.py  Python version, kept as the reference until cutover
+├── web/                   embed.go (package web: var FS embed.FS), static/, templates/index.html
+├── start.sh, stop.sh      run bin/tabula in the background (§11)
+├── tabula_mcp.py, mcp.sh  Python MCP server, in use until stage 7's cutover
 ```
 
-The HTTP handlers and the worker stay in package `main` (one file per concern) rather than `internal/api` and `internal/worker` as first planned: they're small, and only `main` uses them. `store` and `schedule` are separate packages because they have their own tests and no dependency on HTTP.
+Each package's exported surface is deliberately small:
+
+| Package | Exports | Depends on |
+|---|---|---|
+| `web` | `FS` (the embedded `static/` and `templates/`) | — |
+| `server` | `NewHandler(s, logger) http.Handler`: all routes, wrapped in panic recovery and request logging | `store`, `schedule`, `web` |
+| `worker` | `NewGenerator(s, logger, now, notify)`, `Generator.Run`, `Notifier`, `DesktopNotifier(logger)` | `store` |
+| `store` | the store API, plus `ParseDueTime` for the two stored due-time formats | `schedule` |
+| `cmd/tabula` | — (wires the others: `store.Open`, `server.NewHandler`, `worker.NewGenerator`, `http.Server`) | `server`, `worker`, `store` |
+
+`server` knows nothing about the worker, signals or listening; `run` in `cmd/tabula` owns the process lifecycle. `//go:embed` paths are relative to the file and can't use `..`, so the embed directive lives in `web/embed.go`, next to the assets. The handlers and worker first lived in package `main` at the root (decision log, 2026-12-09); they moved when stage 7 needed a second binary (2026-12-14).
 
 - **Routing:** the standard library's `http.ServeMux` with Go 1.22 patterns, such as `"PATCH /api/tasks/{id}"` and `r.PathValue("id")`. No web framework.
 - **Database:** `database/sql` with `modernc.org/sqlite`, a pure-Go driver. Avoiding cgo keeps builds and cross-compilation simple.
 - **Embedding:** `main.go` sits at the repo root so `//go:embed static templates` can include the existing frontend; embedded paths can't reach outside the package directory.
 - **Time:** functions that depend on the current time take it as a parameter (or a `now func() time.Time`), so tests can control it.
 - **Configuration:** flags only: `-addr` (default `127.0.0.1:5050`) and `-db` (default `~/.tabula/tabula.db`). The environment fallbacks first planned weren't needed.
-- **Build and run:** `go build -o bin/tabula .`, then `start.sh` runs `bin/tabula` in the background with a PID file and logs to `~/.tabula/tabula.log`; `stop.sh` sends `SIGTERM` (§11).
+- **Build and run:** `go build -o bin/tabula ./cmd/tabula`, then `start.sh` runs `bin/tabula` in the background with a PID file and logs to `~/.tabula/tabula.log`; `stop.sh` sends `SIGTERM` (§11).
 
 **Development setup.** Run the Go server on another port (`-addr 127.0.0.1:5051`) against a **copy** of the database (`-db ./dev.db`). Don't run the Python and Go servers on the same database at once: both workers would generate instances and send notifications. To test the MCP server against Go, set `TABULA_URL=http://127.0.0.1:5051` and `TABULA_AUTOSTART=0`.
 
@@ -265,7 +270,7 @@ The HTTP handlers and the worker stay in package `main` (one file per concern) r
 | 4 | Schedules and recurring API | `internal/schedule` and the `/api/recurring` endpoints | Modeling a JSON union, `time` arithmetic, weekday conversion (Python's Monday = 0 vs. Go's Sunday = 0), injected clocks | Table-driven schedule tests pass, including month-end and week boundaries; recurring rules work in the UI | ✔️ |
 | 5 | Background worker | `generator.go`, `notify.go`: generation and notifications | Goroutines, `time.Ticker`, `select`, `context` cancellation, `sync.WaitGroup`, `exec.CommandContext`, `go test -race` | Q6 is reproduced by a concurrent test and then fixed; the worker stops cleanly on shutdown | ✔️ |
 | 6 | Operations | Replace `start.sh`/`stop.sh`; server timeouts; panic recovery | Middleware, `http.Server` timeouts, `http.MaxBytesReader` | The binary runs as the everyday Tabula; the MCP server works against it | ✔️ |
-| 7 | Optional: MCP server in Go | Port `tabula_mcp.py` | stdio protocols, JSON-RPC | Claude can manage tasks through the Go MCP server | 💡 |
+| 7 | MCP server in Go | Port `tabula_mcp.py` to `cmd/tabula-mcp` | Packages and exported APIs, stdio protocols, JSON-RPC, the official MCP Go SDK, an HTTP client | Claude can manage tasks through the Go MCP server | 🚧 |
 
 Status key: 💡 not started · 🚧 in progress · ✔️ done
 
@@ -325,4 +330,6 @@ Status key: 💡 not started · 🚧 in progress · ✔️ done
 | 2026-12-11 | Panic recovery at both boundaries: middleware for requests, and a per-step `recover` in the worker, since `net/http` doesn't protect goroutines it didn't start (§11). Tested by injecting a panicking handler and a notifier that panics once. |
 | 2026-12-11 | Server timeouts: 5 s for headers, 10 s to read and to write, 60 s idle, and 5 s for shutdown (§11). This resolves open question 1. |
 | 2026-12-12 | `start.sh` runs a prebuilt `bin/tabula` and doesn't build it, because the MCP autostart environment may not have `go`. `start.sh`/`stop.sh` stay as entry points for `tabula_mcp.py`. A launchd agent (start at login, restart on crash) is a possible follow-up. |
-| 2026-12-12 | **Stage 6 complete; cutover.** The Go server runs as the everyday Tabula on `127.0.0.1:5050` against the real `~/.tabula/tabula.db`, and the Python MCP server works against it, including autostart through `start.sh`. `app.py` stays in the repo as a reference. |
+| 2026-12-12 | **Stage 6 complete; cutover.** The Go server runs as the everyday Tabula on `127.0.0.1:5050` against the real `~/.tabula/tabula.db`, and the Python MCP server works against it, including autostart through `start.sh`. `app.py` was then removed; it remains in the git history (`d0dec3a`). |
+| 2026-12-13 | **Stage 7 plan.** First a hand-rolled spike of MCP over stdio (newline-delimited JSON-RPC 2.0: `initialize`, `tools/list`, one tool) to learn the protocol; then the full server on the official Go SDK (`github.com/modelcontextprotocol/go-sdk`), so 14 tools don't mean hand-written JSON schemas. It stays a thin client over the REST API, like the Python version: talking to `internal/store` directly would bypass validation, and the server process should stay the only owner of the worker and notifications. |
+| 2026-12-14 | **Restructured into `cmd/` and `internal/` packages** (no behavior change), because stage 7 adds a second binary and a directory holds only one `main` package (§8). Files were moved with their history (git records them as renames). Crossing package boundaries required a few exports (`NewHandler`, `NewGenerator`, `Notifier`, `DesktopNotifier`, `ParseDueTime`); everything else stays unexported. The build is now `go build -o bin/tabula ./cmd/tabula`. `TestStaticFiles` checks that `/` and `/static/app.js` are served, since a wrong path inside a handler compiles but only fails at request time. |
