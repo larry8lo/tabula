@@ -1,4 +1,5 @@
-package main
+// Package worker implements the recurring-task generator and overdue-task notifier.
+package worker
 
 import (
 	"context"
@@ -10,12 +11,25 @@ import (
 	"github.com/larry8lo/tabula/internal/store"
 )
 
+// Notifier shows a notification to the user.
+type Notifier func(ctx context.Context, title, message string) error
+
 // Generator runs recurring-task generation on a schedule
 type Generator struct {
 	store  *store.Store
 	logger *slog.Logger
 	now    func() time.Time
 	notify func(ctx context.Context, title, message string) error
+}
+
+// NewGenerator returns a new Generator that generates recurring tasks and notifies overdue tasks.
+func NewGenerator(s *store.Store, logger *slog.Logger, now func() time.Time, notify Notifier) *Generator {
+	return &Generator{
+		store:  s,
+		logger: logger,
+		now:    now,
+		notify: notify,
+	}
 }
 
 // Run generates and notifies at startup, then on every tick, until ctx is
@@ -69,7 +83,7 @@ func (g *Generator) notifyDueTasks(ctx context.Context) {
 		return
 	}
 	for _, task := range tasks {
-		dueTime, err := parseDueTime(task.DueTime, now.Location())
+		dueTime, err := store.ParseDueTime(task.DueTime, now.Location())
 		if err != nil {
 			g.logger.Warn("skipping task with bad due_time", "id", task.ID, "due_time", task.DueTime)
 			continue
@@ -84,12 +98,4 @@ func (g *Generator) notifyDueTasks(ctx context.Context) {
 			g.logger.Error("marking task notified failed", "id", task.ID, "error", err)
 		}
 	}
-}
-
-// parseDueTime parses either stored format. Local times are read in loc.
-func parseDueTime(s string, loc *time.Location) (time.Time, error) {
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t, nil
-	}
-	return time.ParseInLocation(store.TimeFormat, s, loc)
 }

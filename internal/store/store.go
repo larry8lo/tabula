@@ -218,6 +218,14 @@ type RecurringTask struct {
 	LastGeneratedDate *string
 }
 
+// parseDueTime parses either stored format. Local times are read in loc.
+func ParseDueTime(s string, loc *time.Location) (time.Time, error) {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, nil
+	}
+	return time.ParseInLocation(TimeFormat, s, loc)
+}
+
 // MarshalJSON writes rt in the API's shape, with the schedule's type and details as separate fields.
 func (rt RecurringTask) MarshalJSON() ([]byte, error) {
 	return json.Marshal(recurringTaskJSON{

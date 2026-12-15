@@ -1,10 +1,12 @@
-package main
+package worker
 
 import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os/exec"
+	"runtime"
 	"time"
 )
 
@@ -21,4 +23,15 @@ func osascriptNotify(ctx context.Context, title, message string) error {
 		return fmt.Errorf("osascript: %w: %s", err, bytes.TrimSpace(out))
 	}
 	return nil
+}
+
+// DesktopNotifier returns a Notifier that shows notifications on macOS, or logs them on other platforms.
+func DesktopNotifier(logger *slog.Logger) Notifier {
+	if runtime.GOOS != "darwin" {
+		return func(ctx context.Context, title, message string) error {
+			logger.Info("notification skipped (not macOS)", "title", title, "message", message)
+			return nil
+		}
+	}
+	return osascriptNotify
 }

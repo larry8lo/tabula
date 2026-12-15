@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"embed"
 	"flag"
 	"fmt"
 	"io"
@@ -13,17 +12,15 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/larry8lo/tabula/internal/server"
 	"github.com/larry8lo/tabula/internal/store"
+	"github.com/larry8lo/tabula/internal/worker"
 )
-
-//go:embed static templates
-var content embed.FS
 
 // buildVersion returns build vcs.revision and vcs.modified settings
 func buildVersion() (string, string) {
@@ -52,10 +49,10 @@ func run(ctx context.Context, addr string, dbPath string, stderr io.Writer, read
 		return fmt.Errorf("failed to open database: %w", err)
 	}
 	defer s.Close()
-	a := &api{store: s, logger: logger}
+	handler := server.NewHandler(s, logger)
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           logRequests(logger, recoverPanics(logger, a.routes())),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,  // client must send headers within 5s
 		ReadTimeout:       10 * time.Second, // ...and the whole request within 10s
 		WriteTimeout:      10 * time.Second, // from end of request headers to end of response
@@ -71,22 +68,8 @@ func run(ctx context.Context, addr string, dbPath string, stderr io.Writer, read
 		ready(ln.Addr())
 	}
 
-	// desktop notification only works on MacOS
-	notifyFn := osascriptNotify
-	if runtime.GOOS != "darwin" {
-		notifyFn = func(ctx context.Context, title, message string) error {
-			logger.Info("notification skipped (not macOS)", "title", title, "message", message)
-			return nil
-		}
-	}
-
 	// Start generator
-	gen := Generator{
-		store:  s,
-		logger: logger,
-		now:    time.Now,
-		notify: notifyFn,
-	}
+	gen := worker.NewGenerator(s, logger, time.Now, worker.DesktopNotifier(logger))
 	genCtx, stopGen := context.WithCancel(context.Background())
 	ticker := time.NewTicker(30 * time.Second)
 	var wg sync.WaitGroup
